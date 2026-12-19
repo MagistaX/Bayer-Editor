@@ -1,5 +1,7 @@
 """Kosai Bayer Master desktop application."""
 import sys
+import adobe
+from engine import UP,DOWN
 import grading
 from grade_ui import Grading
 from pathlib import Path
@@ -199,7 +201,7 @@ class Worker(QThread):
 class Studio(QWidget):
     def __init__(self):
         super().__init__();self.setObjectName('root')
-        self.setWindowTitle('Kosai Bayer Master 10.1 Experimental');self.setWindowIcon(QIcon(mark()))
+        self.setWindowTitle('Kosai Bayer Master 10.2 Experimental');self.setWindowIcon(QIcon(mark()))
         self.settings=QSettings('Kosai','Bayer Master')
         self.setAcceptDrops(True);self.setStyleSheet(STYLE)
         self.paths=[];self.estimate=None;self.busy=False;self.loading=False
@@ -216,7 +218,7 @@ class Studio(QWidget):
         self.addbtn.setToolTip('Import Bayer RAW files  •  Ctrl+O')
         self.cpu=label('SIMD  '+SIMD);self.cpu.setToolTip(CPU)
         header=layout(top,True,(18,10,18,10))
-        row(header,logo,label('Kosai Bayer Master','brand'),label('  /  10.1 Experimental'),None,self.cpu,label('    '),self.addbtn)
+        row(header,logo,label('Kosai Bayer Master','brand'),label('  /  10.2 Experimental'),None,self.cpu,label('    '),self.addbtn)
         main=layout(None,gap=0);frame.addLayout(main,1)
         left=layout(None,True,gap=0);main.addLayout(left,1)
         tools=layout(None,True,(16,6,12,6));left.addLayout(tools)
@@ -258,7 +260,15 @@ class Studio(QWidget):
         self.quality=label('Ready');self.quality.setFixedWidth(56)
         self.brightness.valueChanged.connect(self.schedule)
         lineview=layout(None,True,(15,0,14,2),0);left.addLayout(lineview)
-        row(lineview,label('BRIGHTNESS','tag'),label('Preview only • Never exported'),(self.brightness,1),self.brightval,button('Zero',lambda:self.brightness.setValue(0),'flat'),self.quality)
+        self.low=FineSlider(Qt.Horizontal);self.low.setRange(0,100)
+        self.low.setToolTip('Preview only. Lift dark tones and compress highlights before display clipping.')
+        self.low.valueChanged.connect(self.schedule)
+        self.lowval=label('0%','name');self.lowval.setFixedWidth(42)
+        self.quality.setFixedWidth(35)
+        row(lineview,label('BRIGHTNESS','tag'),(self.brightness,1),self.brightval,label('LOW CONTRAST','tag'),(self.low,1),self.lowval)
+        self.viewnote=label('')
+        self.viewnote.setText('Preview only  •  Neither slider affects export')
+        row(lineview,self.viewnote,None,button('Reset view',self.reset_view,'flat'),self.quality)
         left.addWidget(self.eq)
         strip=panel('strip');left.addWidget(strip)
         bottom=layout(strip,True,(14,4,14,8),2)
@@ -316,9 +326,15 @@ class Studio(QWidget):
         line();row(right,label('OUTPUT','tag'),None,label('Bayer DNG  •  16-bit'))
         self.profile=QComboBox();self.profile.addItems(['Kosai Linear','Standard'])
         self.res=QComboBox();self.res.addItems(['Native size','6 MP','12 MP','24 MP','42 MP'])
-        for name,field in [('Profile',self.profile),('Resolution',self.res)]:
+        self.up=QComboBox();self.up.addItems(UP)
+        self.down=QComboBox();self.down.addItems(DOWN)
+        self.up.setToolTip('Used only for enlargement. Each Bayer position is processed separately.')
+        self.down.setToolTip('Used only for reduction. Area averages the source footprint.')
+        for name,field in [('Profile',self.profile),('Resolution',self.res),('Upscaler',self.up),('Downscaler',self.down)]:
             key=label(name,'text');key.setFixedWidth(100);row(right,key,(field,1))
         self.res.currentIndexChanged.connect(self.sizeinfo)
+        self.up.currentIndexChanged.connect(self.sizeinfo)
+        self.down.currentIndexChanged.connect(self.sizeinfo)
         self.info=label('');right.addWidget(self.info)
         self.choose=button('Choose folder…',self.location)
         self.source=button('Use source folder',lambda:self.setfolder(None),'flat')
@@ -326,7 +342,15 @@ class Studio(QWidget):
         self.dest=label('');self.dest.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred);right.addWidget(self.dest)
         right.addStretch()
         self.go=button('Export Bayer DNG',self.start,'action')
-        action=layout(None,True,(18,10,18,12));deck.addLayout(action);action.addWidget(self.go)
+        action=layout(None,True,(18,8,18,10),5);deck.addLayout(action)
+        self.target=QComboBox();self.target.addItems(['Save DNG only','Photoshop','Lightroom'])
+        self.target.setToolTip('Save DNGs first, then open successful exports together in the chosen desktop application.')
+        self.browse=button('…',self.choose_app);self.browse.setFixedWidth(36)
+        self.browse.setToolTip('Locate the selected Adobe application manually')
+        self.target.currentIndexChanged.connect(self.export_caption)
+        row(action,label('Export to','text'),(self.target,1),self.browse)
+        action.addWidget(self.go)
+        self.controls.extend([self.target,self.browse,self.up,self.down])
         self.bar=QProgressBar();self.bar.setTextVisible(False);frame.addWidget(self.bar)
         footer=layout(None,True,(15,3,14,3));frame.addLayout(footer)
         self.status=label('Ready');self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
@@ -387,8 +411,25 @@ class Studio(QWidget):
         self.go.setEnabled(bool(self.paths) and not busy and not self.loading)
         self.open.setEnabled(bool(self.paths));self.remove.setEnabled(bool(self.paths) and not busy)
         self.count.setText(f'QUEUE   {len(self.paths)}   ')
-        self.go.setText('Export Bayer DNG' if len(self.paths)<2 else f'Export {len(self.paths)} Bayer DNGs')
+        self.export_caption()
         self.compare.setEnabled(self.estimate is not None)
+    def export_caption(self):
+        app=self.target.currentText() if self.target.currentIndex()>0 else ''
+        self.browse.setEnabled(bool(app) and not self.busy)
+        count=f'{len(self.paths)} DNGs' if len(self.paths)>1 else 'DNG'
+        self.go.setText(f'Export {count} to {app}' if app else ('Export Bayer DNG' if len(self.paths)<2 else f'Export {count}'))
+    def choose_app(self):
+        app=self.target.currentText()
+        if app not in adobe.APPS:return None
+        current=self.settings.value('apps/'+app,'',type=str)
+        start=Path(current).parent if current else Path('C:/Program Files/Adobe')
+        path=QFileDialog.getOpenFileName(self,'Locate Adobe '+app+' application (.exe)',str(start),'Windows applications (*.exe)')[0]
+        if not path:return None
+        p=Path(path)
+        if not p.is_file() or p.suffix.lower()!='.exe':
+            QMessageBox.warning(self,'Invalid application','Select an installed Windows application (.exe).');return None
+        self.settings.setValue('apps/'+app,str(p));self.settings.sync()
+        return p
     def delete(self):
         i=self.list.currentRow()
         if i>=0:
@@ -429,29 +470,34 @@ class Studio(QWidget):
         if self.estimate is None:self.info.setText('Dimensions follow the source aspect ratio');return
         d=self.estimate[3]
         w,h=dimensions(d['w']//2*2,d['h']//2*2,MP[self.res.currentIndex()])
-        self.info.setText(f'{w} × {h} px     •     {w*h/1e6:.2f} MP     •     ~{2*w*h/1e6:.0f} MB')
+        area=d['w']//2*2*(d['h']//2*2)
+        method='Native' if w*h==area else (self.up.currentText() if w*h>area else self.down.currentText())
+        self.info.setText(f'{w} × {h}   •   {w*h/1e6:.2f} MP   •   ~{2*w*h/1e6:.0f} MB   •   {method}')
     def schedule(self):
         k=self.gain.value()
         self.gaininfo.setText('EQ shapes Detail and Shadow Punch.' if not any(x.value() for x in self.detail) else
             ('Detail bypassed' if not k else f'{k/100:.2f}× detail   •   Global Strength affects Detail'))
+        self.lowval.setText(f'{self.low.value()}%')
         self.brightval.setText(f'{self.brightness.value()/10:+.1f} EV')
         if self.sources is not None and not self.timer.isActive():self.timer.start(16)
+    def reset_view(self):
+        self.brightness.setValue(0);self.low.setValue(0)
     def reset_all(self):
-        self.brightness.setValue(0)
+        self.reset_view()
         self.eq.reset()
         self.grade.reset()
         for bar,box,default in self.knobs:bar.setValue(default)
         self.schedule()
     def params(self):
         h,s,w,b=[k.value() for k in self.tone]
-        return dict(temperature=self.temp.value(),tint=self.tint.value(),softness=self.eq.blur_values(),punch=self.punch.value(),grade=self.grade.settings(),eq=self.eq.values(),mp=MP[self.res.currentIndex()],strength=h,shadow=s,W=w,B=b,global_strength=self.gain.value(),
+        return dict(upscale=self.up.currentText(),downscale=self.down.currentText(),temperature=self.temp.value(),tint=self.tint.value(),softness=self.eq.blur_values(),punch=self.punch.value(),grade=self.grade.settings(),eq=self.eq.values(),mp=MP[self.res.currentIndex()],strength=h,shadow=s,W=w,B=b,global_strength=self.gain.value(),
                     details=tuple(k.value() for k in self.detail),profile=self.profile.currentIndex()==0)
     def hint(self):
         i=self.active
         self.legend.setVisible(i in (1,2))
         self.scale_info.setText('±4.50 EV' if i==1 else '±0.22 EV')
         if i<0:
-            msg='Linear RAW preview  •  No display gamma. Shadows may appear darker than a camera JPEG.'
+            msg=('Low Contrast preview  •  Shadows are lifted and highlights compressed for inspection.' if self.low.value() else 'Linear RAW preview  •  No display gamma. Shadows may appear darker than a camera JPEG.')
         elif i==0:msg='Soft Retinex illumination  /  Source for the seven bands. Tone and grading retain the original light estimate.'
         elif i in (1,2):
             name='Retinex tone' if i==1 else 'Laplacian detail'
@@ -499,7 +545,7 @@ class Studio(QWidget):
         if self.band>=0:
             i=self.band
             self.note.setText(f'Band {i+1} of 7   •   Gain {self.eq.values()[i]}%   •   Blur {self.eq.blur_values()[i]}%   •   Gray = neutral   •   Release to return to the photo')
-        self.renderer.submit((self.generation,self.seq,self.band,self.sources,self.params(),before,self.brightness.value()))
+        self.renderer.submit((self.generation,self.seq,self.band,self.sources,self.params(),before,self.brightness.value(),self.low.value()))
     def present(self,message):
         (gen,seq,band),options,result,error=message
         if self.sources is None or gen!=self.generation or seq<=self.shown or band!=self.band:return
@@ -534,6 +580,12 @@ class Studio(QWidget):
         if self.busy or self.loading or not self.paths:return
         if self.folder and not self.folder.is_dir():
             QMessageBox.warning(self,'Missing output folder','Select another output folder.');return
+        self.successful=[];self.exe=None
+        if self.target.currentIndex()>0:
+            app=self.target.currentText()
+            self.exe=adobe.detect(app,self.settings.value('apps/'+app,'',type=str)) or self.choose_app()
+            if not self.exe:
+                self.status.setText('Export cancelled. Select an application or choose Save DNG only.');return
         self.lock(True);self.bar.setValue(0);self.done=0;self.errors=[]
         self.stop.show();self.stop.setEnabled(True)
         for i,p in enumerate(self.paths):
@@ -545,13 +597,21 @@ class Studio(QWidget):
     def result(self,i,ok,msg):
         item=self.list.item(i);item.setText(('✓   ' if ok else '×   ')+self.paths[i].name)
         item.setToolTip(msg);item.setForeground(QColor('#8be7c0' if ok else '#ffac98'))
-        if ok:self.done+=1
+        if ok:self.done+=1;self.successful.append(Path(msg))
         else:self.errors.append(self.paths[i].name+' — '+msg)
     def cancel(self):
         self.w.requestInterruption();self.stop.setEnabled(False)
     def finish(self):
         self.lock(False);self.stop.hide()
         self.status.setText(f'{self.done} exported    /    {len(self.errors)} failed    /    {len(self.paths)-self.done-len(self.errors)} remaining')
+        if self.exe and self.successful:
+            app=self.target.currentText()
+            try:
+                adobe.launch(self.exe,self.successful)
+                suffix='   •   Check Import in Lightroom' if app=='Lightroom' else '   •   Sent to Photoshop'
+                self.status.setText(self.status.text()+suffix)
+            except (OSError,ValueError) as err:
+                QMessageBox.warning(self,'Could not open '+app,'The DNG files were saved. Check the application path using the … button.\n'+str(err))
         if self.errors:QMessageBox.warning(self,'Export errors','\n'.join(self.errors[:8]))
     def closeEvent(self,e):
         if any(j.isRunning() for j in self.jobs):
@@ -569,7 +629,7 @@ def welcome(parent):
     for text in [
         'Kosai Bayer Master prepares your RAW files for further development in Lightroom, Camera Raw or another RAW editor.',
         'The linear preview can look dark, flat or muted because it skips the usual display gamma and camera tone curve. Your finished photo may look different.',
-        'Use Brightness to see into the shadows. It changes only the preview and histogram. Your exported DNG is unaffected.']:
+        'Use Brightness to inspect shadows. Raise Low Contrast to keep bright details visible. Both controls affect only the preview and histogram.']:
         body=label(text,'text');body.setWordWrap(True);col.addWidget(body)
     ok=button('Start editing',dlg.accept,'action');ok.setDefault(True);col.addWidget(ok)
     dlg.exec()

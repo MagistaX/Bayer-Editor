@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0" || exit /b 1
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $rows=@(Get-Content -LiteralPath 'SHA256SUMS.txt'); if ($rows.Count -ne 13) {throw 'Incomplete manifest'}; foreach($r in $rows){$hash,$file=$r -split '  ',2; if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash){throw ('Mismatch '+$file)}; Write-Host ('OK  '+$file)}"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $rows=@(Get-Content -LiteralPath 'SHA256SUMS.txt'); if ($rows.Count -ne 14) {throw 'Incomplete manifest'}; foreach($r in $rows){$hash,$file=$r -split '  ',2; if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash){throw ('Mismatch '+$file)}; Write-Host ('OK  '+$file)}"
 if errorlevel 1 goto fail
 echo All listed files match the SHA-256 manifest.
 pause

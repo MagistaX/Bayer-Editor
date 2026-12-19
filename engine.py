@@ -114,12 +114,41 @@ def tone(a,d,W,B):
         v[:]=np.rint(np.clip(z+b,b if B else 0,d['white']))
     return a
 
-def scale_bayer(src, width, height, progress=lambda n: None):
-    """Lanczos4 in four separate lattices referenced to full-frame pixel centers."""
+KERNELS={'Lanczos 4':cv2.INTER_LANCZOS4,'Bicubic':cv2.INTER_CUBIC,'Bilinear':cv2.INTER_LINEAR}
+UP=tuple(KERNELS)
+DOWN=UP+('Area',)
+
+def area_axis(a,count,phase):
+    # Integrate each output footprint in its own CFA plane. Phase compensates
+    # for the staggered R, G1, G2 and B centers. Replicate border samples.
+    length=a.shape[1]
+    ratio=length/count
+    edges=np.arange(count+1)*ratio+(phase-.5)*(ratio-1)*.5
+    idx=np.clip(np.floor(edges).astype(int),0,length-1)
+    frac=edges-idx
+    out=np.empty((len(a),count),'f')
+    for j in range(0,len(a),128):
+        strip=a[j:j+128]
+        sums=np.empty((len(strip),length+1),float)
+        sums[:,0]=0
+        np.cumsum(strip,axis=1,dtype=float,out=sums[:,1:])
+        integral=sums[:,idx]+strip[:,idx]*frac
+        out[j:j+128]=np.diff(integral,axis=1)/ratio
+    return out
+
+def scale_bayer(src, width, height, progress=lambda n: None,method='Lanczos 4'):
+    """Resample four separate lattices referenced to full-frame pixel centers."""
     h, w = src.shape
+    if method not in (DOWN if width*height<w*h else UP):raise ValueError('Invalid scaling method.')
     out = np.empty((height, width), np.uint16)
     for k,(j,i) in enumerate(((0,0), (0,1), (1,0), (1,1))):
         plane = np.ascontiguousarray(src[j::2, i::2])
+        if method=='Area':
+            reduced=area_axis(plane,width//2,i)
+            reduced=area_axis(reduced.T,height//2,j).T
+            out[j::2,i::2]=np.rint(np.clip(reduced,0,65535)).astype('uint16')
+            progress(10+int(70*(k+1)/4))
+            continue
         if width<w:
             plane=cv2.GaussianBlur(plane,(5,5),0.55*np.sqrt((w/width)**2-1))
         x = ((np.arange(i, width, 2, dtype=np.float32)+0.5)*w/width-0.5-i)/2
@@ -128,7 +157,7 @@ def scale_bayer(src, width, height, progress=lambda n: None):
             progress(10+int(70*(k+start/len(y))/4))
             mx,my = np.meshgrid(x,y[start:start+256])
             out[j+2*start:j+2*(start+256):2,i::2] = cv2.remap(
-                plane,mx,my,cv2.INTER_LANCZOS4,borderMode=cv2.BORDER_REFLECT_101)
+                plane,mx,my,KERNELS[method],borderMode=cv2.BORDER_REFLECT_101)
     return out
 
 def white_gain(temperature,tint):
@@ -172,7 +201,7 @@ def write_dng(path,pixels,d,make,model,profile=True):
         tags.extend([tag(50934,'s','Kosai Linear'),tag(50936,'s','Kosai Linear'),
                      tag(50940,'f',(0.,0.,1.,1.)),tag(50730,'2i',(0,1)),tag(51110,'I',(1,))])
     tifffile.imwrite(path,pixels,photometric=32803,metadata=None,subfiletype=0,
-        byteorder='<',software='Kosai Bayer Master 10.1',extratags=tags,rowsperstrip=h)
+        byteorder='<',software='Kosai Bayer Master 10.2',extratags=tags,rowsperstrip=h)
 
 def identity(p):
     try:
@@ -182,7 +211,7 @@ def identity(p):
         return get('Make'),get('Model')
     except Exception:return 'Unknown','Unknown'
 
-def convert(src,folder=None,progress=lambda n:None,mp=0,strength=0,shadow=0,W=0,B=0,global_strength=100,details=(0,0,0),profile=True,grade=None,eq=(100,)*7,punch=100,softness=(0,)*7,temperature=0,tint=0):
+def convert(src,folder=None,progress=lambda n:None,mp=0,strength=0,shadow=0,W=0,B=0,global_strength=100,details=(0,0,0),profile=True,grade=None,eq=(100,)*7,punch=100,softness=(0,)*7,temperature=0,tint=0,upscale=UP[0],downscale=DOWN[0]):
     src=Path(src)
     if not 0<=global_strength<=300:raise ValueError("Global Strength must be between 0 and 300%.")
     if len(details)!=3 or not all(0<=i<=100 for i in details):raise ValueError("Set all detail values between 0 and 100.")
@@ -191,7 +220,12 @@ def convert(src,folder=None,progress=lambda n:None,mp=0,strength=0,shadow=0,W=0,
     with openraw(src) as r:
         d=describe(r,src)
         if not d['bayer']:raise ValueError(BAYER_ERROR)
-        dst=Path(folder or src.parent)/f"{src.stem}_RX101_P{punch}_Bayer_{str(mp)+'MP' if mp else 'Native'}_H{strength}_S{shadow}_W{W}_B{B}_D{details[0]}-{details[1]}-{details[2]}_G{global_strength}_{'KL' if profile else 'Std'}.dng"
+        dst=Path(folder or src.parent)/f"{src.stem}_RX102_P{punch}_Bayer_{str(mp)+'MP' if mp else 'Native'}_H{strength}_S{shadow}_W{W}_B{B}_D{details[0]}-{details[1]}-{details[2]}_G{global_strength}_{'KL' if profile else 'Std'}.dng"
+        if upscale not in UP or downscale not in DOWN:raise ValueError('Invalid resampler.')
+        source=(d['w']//2*2,d['h']//2*2)
+        size=dimensions(*source,mp)
+        method=upscale if size[0]*size[1]>=source[0]*source[1] else downscale
+        if size!=source:dst=dst.with_name(dst.stem+'_'+method.replace(' ','')+'.dng')
         if tuple(eq)!=(100,)*7:
             if len(eq)!=7 or not all(type(k)==int and 0<=k<=1000 for k in eq):raise ValueError('Invalid equalizer')
             dst=dst.with_name(dst.stem+'_EQ'+'-'.join(map(str,eq))+'.dng')
@@ -205,7 +239,10 @@ def convert(src,folder=None,progress=lambda n:None,mp=0,strength=0,shadow=0,W=0,
         if grading_on:
             code=hashlib.sha256(repr(grade).encode()).hexdigest()[:10]
             dst=dst.with_name(dst.stem+'_CG'+code+'.dng')
-        if dst.exists():raise FileExistsError(f'File already exists: {dst}')
+        original=dst
+        serial=1
+        while dst.exists():
+            serial+=1;dst=original.with_name(original.stem+f'_{serial}.dng')
         progress(5)
         y,x=d['y'],d['x']
         data=r.raw_image_visible[y:y+d['h']//2*2,x:x+d['w']//2*2]
@@ -215,7 +252,7 @@ def convert(src,folder=None,progress=lambda n:None,mp=0,strength=0,shadow=0,W=0,
     progress(12)
     size=dimensions(out.shape[1],out.shape[0],mp)
     if size!=out.shape[1::-1]:
-        out=scale_bayer(out,*size,progress=lambda n:progress(12+int(n*.82)))
+        out=scale_bayer(out,*size,method=method,progress=lambda n:progress(12+int(n*.82)))
         np.minimum(out,d['white'],out=out)
     progress(80)
     tone(out,d,W,B)

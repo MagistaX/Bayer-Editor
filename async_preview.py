@@ -15,8 +15,25 @@ def band_view(b,amount,gain,size,cache,key):
     z*=gain*.01/cache[key]
     return np.rint(127.5+127.5*np.tanh(z)).astype('uint8')
 
+def display(linear,brightness,low):
+    lit=linear*(2**(brightness/10))
+    if not low:return encode_preview(lit,False)
+    # Compress before 8-bit clipping. Scale all channels by the same factor.
+    # A power curve lifts shadows around middle gray, followed by a smooth
+    # shoulder whose slope matches at the knee and tends to zero at infinity.
+    t=low/100.
+    peak=lit.max(axis=2)
+    pivot=.18
+    mapped=pivot*np.power(peak/pivot,1-.58*t)
+    width=.78*t
+    knee=1-width
+    over=np.maximum(mapped-knee,0)
+    mapped=np.minimum(mapped,knee)+width*over/(width+over)
+    lit*= (mapped/np.maximum(peak,1e-10))[:,:,None]
+    return encode_preview(lit,False)
+
 def calculate(request,cache):
-    generation,number,band,data,options,before,brightness=request
+    generation,number,band,data,options,before,brightness,low=request
     pic,maps,state,field=data
     eq=options['eq']
     punch=options['punch']
@@ -62,7 +79,7 @@ def calculate(request,cache):
             linear/=np.maximum(1,linear.max(axis=2,keepdims=True))
         if options['temperature'] or options['tint']:
             linear*=white_gain(options['temperature'],options['tint']).astype('f')
-    buf=encode_preview(linear*(2**(brightness/10)),False)
+    buf=display(linear,brightness,low)
     return buf,tone,detail,zones,images
 
 class Renderer(QThread):

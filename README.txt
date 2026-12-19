@@ -1,4 +1,4 @@
-KOSAI BAYER MASTER 10.1 Experimental
+KOSAI BAYER MASTER 10.2 Experimental
 Windows 11 x64  /  Camera RAW to Bayer DNG
 
 Getting started
@@ -17,10 +17,15 @@ Photos are processed locally. To move the app, extract a fresh copy elsewhere.
 4. Choose a resolution, profile and destination. Export processes the entire
    queue with shared tone and detail settings. Each photo gets its own adaptive calibration.
    Stop after current photo finishes the active file. Existing files are never
-   overwritten. Choose a different folder if you want to repeat an export.
+   overwritten. Repeated exports receive a numeric suffix.
 
-Version 10.1 Experimental
-Brightness is for the preview and histogram only. Zero restores the
+Version 10.2 Experimental
+Brightness and Low Contrast affect only the photo preview and histogram.
+Low Contrast (0 to 100%) lifts shadows and compresses bright values before
+the display clips them. A shared RGB multiplier keeps channel ratios intact.
+Try +2 EV and 70% to examine a backlit scene. Reset view zeros both.
+Clipped sensor or decoder information cannot be restored by this control.
+Brightness is measured in stops. Zero restores the
 unmodified display. The range is -2 to +6 EV in 0.1 EV increments.
 Hold Alt before or during a drag for one tenth of normal motion on
 the horizontal sliders and EQ graph. Use numeric boxes for exact values.
@@ -52,13 +57,13 @@ Shadows sets the overall lift. Shadow Punch adjusts the signed contrast
 contribution within that lift, from 0% to 300% before soft limiting.
 Set Shadows to 75, leave DETAIL at zero and EQ at 100% across all bands.
 Compare Punch at 0%, 100% and 150%.
-Punch has no effect when Shadows is zero. RX101 identifies this build
+Punch has no effect when Shadows is zero. RX102 identifies this build
 and P indicates Punch in the output filename.
 
 SHA-256 verification
 Compare the ZIP hash with the value in the release message before opening.
-In PowerShell run Get-FileHash .\Kosai-Bayer-Master-v10.1-Experimental.zip -Algorithm SHA256
-After extraction double-click Verify.bat to check the 13 shipped files
+In PowerShell run Get-FileHash .\Kosai-Bayer-Master-v10.2-Experimental.zip -Algorithm SHA256
+After extraction double-click Verify.bat to check the 14 shipped files
 against SHA256SUMS.txt. This excludes downloaded dependencies, extra files
 and the manifest itself. These checksums are not digital signatures.
 
@@ -202,11 +207,31 @@ demosaicing. The input must be a supported, calibrated Bayer RAW. Raster
 images, X-Trans and already demosaiced Linear DNG sources are unsupported.
 Only the active area is processed. Odd borders are trimmed to complete cells.
 Native size and zero adjustments preserve supported sensor sample values.
-Other sizes use Lanczos4 on separate CFA positions. Resizing may cause color
+Upscaler and Downscaler are independent. Kosai picks the direction for
+each photo based on target pixel count. Native size bypasses both.
+These are export settings. The canvas uses the same preview at all sizes.
+Lanczos 4 (default) preserves crisp edges but can ring. Bicubic gives a
+smoother transition. Bilinear favors softness and speed. Downscaling uses
+a Gaussian prefilter for these three methods. Area, for reduction only,
+averages the footprint of each output sample. All methods sample the four
+CFA positions independently with phase compensation. Resizing may cause color
 aliasing. The 16-bit container does not add captured precision or optical detail.
 The DNG stores a single color matrix, white balance and sensor levels. Vendor
 profiles, lens corrections, previews and EXIF are not fully preserved.
 Keep your original RAW files.
+
+Adobe destinations on Windows
+Select Save DNG only, Photoshop or Lightroom below the output panel.
+Choose the export folder as usual. If automatic discovery fails, locate
+the installed desktop application's .exe when prompted. Cancel stops the
+export before writing files. Use the ... button to change the saved path.
+Kosai sends the completed DNG paths to the executable at the end of the
+queue. Failed or unprocessed items are excluded. Large command lines are
+split into groups. Check Camera Raw or confirm Import in Lightroom as
+needed. The application version, catalog and active dialogs determine how
+the request is handled. No catalog is edited directly. A successful launch
+does not verify import. If a file is missing, use Open output folder and
+open or import the saved DNGs manually.
 
 Kosai Linear embeds a straight profile tone curve, zero baseline exposure
 and a request to avoid automatic black rendering. Standard omits those hints.
